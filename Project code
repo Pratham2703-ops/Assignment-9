@@ -1,1 +1,458 @@
 
+"""
+============================================================
+Assignment-9: Image Classification using Convolutional Neural Networks (CNN)
+Topic: Cats vs Dogs Classification
+============================================================
+"""
+!pip install kaggle
+!mkdir -p ~/.kaggle
+# Upload your kaggle.json API key file
+!cp kaggle.json ~/.kaggle/
+!chmod 600 ~/.kaggle/kaggle.json
+!kaggle datasets download -d bhavikjikadara/dog-and-cat-classification-dataset
+!unzip -q dog-and-cat-classification-dataset.zip -d ./dataset
+
+DATASET_PATH = "./dataset"  # Update this to your actual path
+
+# ============================================================
+# IMPORTS
+# ============================================================
+import os
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+from PIL import Image
+import random
+
+import tensorflow as tf
+from tensorflow import keras
+from tensorflow.keras.models import Sequential
+from tensorflow.keras.layers import Conv2D, MaxPooling2D, Flatten, Dense, Dropout
+from tensorflow.keras.preprocessing.image import ImageDataGenerator
+from tensorflow.keras.callbacks import EarlyStopping, ModelCheckpoint
+from tensorflow.keras.utils import plot_model
+
+from sklearn.metrics import classification_report, confusion_matrix, precision_score, recall_score, f1_score, accuracy_score
+
+import warnings
+warnings.filterwarnings('ignore')
+
+print("TensorFlow version:", tf.__version__)
+print("GPU Available:", tf.config.list_physical_devices('GPU'))
+
+# ============================================================
+# TASK 1: DATA UNDERSTANDING (2 Marks)
+# ============================================================
+print("\n" + "="*60)
+print("TASK 1: DATA UNDERSTANDING")
+print("="*60)
+
+# 1.1 Download and Load Dataset
+# ---------------------------------
+# Download from Kaggle: https://www.kaggle.com/datasets/bhavikjikadara/dog-and-cat-classification-dataset
+# Or use the following command if you have kaggle API configured:
+# !kaggle datasets download -d bhavikjikadara/dog-and-cat-classification-dataset
+# !unzip dog-and-cat-classification-dataset.zip -d ./dataset/
+
+# Set dataset path (update this based on your local path)
+DATASET_PATH = "./dataset"  # Update this path
+
+# If using Google Colab, mount drive and set path:
+# from google.colab import drive
+# drive.mount('/content/drive')
+# DATASET_PATH = "/content/drive/MyDrive/dataset"
+
+# 1.2 Display Folder Structure
+# ---------------------------------
+def display_folder_structure(path, indent=0):
+    """Display the folder structure of the dataset."""
+    for item in sorted(os.listdir(path)):
+        item_path = os.path.join(path, item)
+        if os.path.isdir(item_path):
+            print("  " * indent + f" {item}/")
+            display_folder_structure(item_path, indent + 1)
+        else:
+            print("  " * indent + f" {item}")
+
+print("\nFolder Structure:")
+display_folder_structure(DATASET_PATH)
+
+# 1.3 Count Images and Identify Classes
+# ---------------------------------
+def get_dataset_info(dataset_path):
+    """Get dataset information: classes, image count, dimensions."""
+    classes = []
+    total_images = 0
+    image_dimensions = set()
+
+    for class_name in sorted(os.listdir(dataset_path)):
+        class_path = os.path.join(dataset_path, class_name)
+        if os.path.isdir(class_path):
+            classes.append(class_name)
+            class_images = os.listdir(class_path)
+            total_images += len(class_images)
+
+            # Get dimensions from first image
+            if class_images:
+                img_path = os.path.join(class_path, class_images[0])
+                with Image.open(img_path) as img:
+                    image_dimensions.add(img.size)
+
+    return classes, total_images, image_dimensions
+
+classes, total_images, image_dimensions = get_dataset_info(DATASET_PATH)
+
+print(f"\n Dataset Information:")
+print(f"   • Number of Classes: {len(classes)}")
+print(f"   • Class Names: {classes}")
+print(f"   • Total Number of Images: {total_images}")
+print(f"   • Image Dimensions (sample): {image_dimensions}")
+
+# 1.4 Display Five Sample Images with Labels
+# ---------------------------------
+def display_sample_images(dataset_path, classes, num_samples=5):
+    """Display sample images from each class."""
+    fig, axes = plt.subplots(1, num_samples, figsize=(15, 3))
+
+    for i in range(num_samples):
+        # Randomly select a class
+        class_name = random.choice(classes)
+        class_path = os.path.join(dataset_path, class_name)
+        image_name = random.choice(os.listdir(class_path))
+        image_path = os.path.join(class_path, image_name)
+
+        img = Image.open(image_path)
+        axes[i].imshow(img)
+        axes[i].set_title(f"Class: {class_name}", fontsize=12, fontweight='bold')
+        axes[i].axis('off')
+
+    plt.suptitle("Sample Images from Dataset", fontsize=14, fontweight='bold')
+    plt.tight_layout()
+    plt.savefig("sample_images.png", dpi=150, bbox_inches='tight')
+    plt.show()
+
+print("\n Displaying 5 Sample Images:")
+display_sample_images(DATASET_PATH, classes, num_samples=5)
+
+# ============================================================
+# TASK 2: DATA PREPROCESSING (2 Marks)
+# ============================================================
+print("\n" + "="*60)
+print("TASK 2: DATA PREPROCESSING")
+print("="*60)
+
+# Parameters
+IMG_HEIGHT = 128
+IMG_WIDTH = 128
+BATCH_SIZE = 32
+EPOCHS = 10
+
+print(f"\n Image Dimensions: {IMG_HEIGHT} x {IMG_WIDTH} pixels")
+print(f" Batch Size: {BATCH_SIZE}")
+
+# 2.1 Data Generators with Preprocessing
+# ---------------------------------
+# Training Data Generator with Augmentation
+train_datagen = ImageDataGenerator(
+    rescale=1.0/255.0,           # Normalize pixel values to [0, 1]
+    rotation_range=20,            # Random rotation
+    width_shift_range=0.2,        # Random horizontal shift
+    height_shift_range=0.2,       # Random vertical shift
+    horizontal_flip=True,         # Random horizontal flip
+    zoom_range=0.2,               # Random zoom
+    shear_range=0.2,              # Random shear
+    fill_mode='nearest',          # Fill mode for new pixels
+    validation_split=0.2          # 20% for validation (testing)
+)
+
+# Testing Data Generator (only rescaling)
+test_datagen = ImageDataGenerator(
+    rescale=1.0/255.0,
+    validation_split=0.2
+)
+
+# Training Generator (80% of data)
+train_generator = train_datagen.flow_from_directory(
+    DATASET_PATH,
+    target_size=(IMG_HEIGHT, IMG_WIDTH),
+    batch_size=BATCH_SIZE,
+    class_mode='binary',          # Binary classification (Cat vs Dog)
+    subset='training',
+    shuffle=True
+)
+
+# Validation/Testing Generator (20% of data)
+test_generator = test_datagen.flow_from_directory(
+    DATASET_PATH,
+    target_size=(IMG_HEIGHT, IMG_WIDTH),
+    batch_size=BATCH_SIZE,
+    class_mode='binary',
+    subset='validation',
+    shuffle=False
+)
+
+print(f"\n Data Split:")
+print(f"   • Training Samples: {train_generator.samples}")
+print(f"   • Testing Samples: {test_generator.samples}")
+print(f"   • Class Indices: {train_generator.class_indices}")
+
+# 2.2 Visualize Preprocessed Images
+# ---------------------------------
+def visualize_preprocessed(generator, num_images=5):
+    """Visualize preprocessed images from the generator."""
+    images, labels = next(generator)
+
+    fig, axes = plt.subplots(1, num_images, figsize=(15, 3))
+    for i in range(num_images):
+        axes[i].imshow(images[i])
+        label = "Dog" if labels[i] == 1.0 else "Cat"
+        axes[i].set_title(f"Label: {label}", fontsize=12)
+        axes[i].axis('off')
+
+    plt.suptitle("Preprocessed Images (128x128, Normalized)", fontsize=14, fontweight='bold')
+    plt.tight_layout()
+    plt.savefig("preprocessed_images.png", dpi=150, bbox_inches='tight')
+    plt.show()
+
+print("\n Displaying Preprocessed Images:")
+visualize_preprocessed(train_generator)
+
+# ============================================================
+# TASK 3: MODEL DEVELOPMENT (3 Marks)
+# ============================================================
+print("\n" + "="*60)
+print("TASK 3: MODEL DEVELOPMENT")
+print("="*60)
+
+# 3.1 Build CNN Architecture
+# ---------------------------------
+model = Sequential([
+    # First Convolutional Block
+    Conv2D(32, (3, 3), activation='relu', input_shape=(IMG_HEIGHT, IMG_WIDTH, 3)),
+    MaxPooling2D((2, 2)),
+
+    # Second Convolutional Block
+    Conv2D(64, (3, 3), activation='relu'),
+    MaxPooling2D((2, 2)),
+
+    # Third Convolutional Block
+    Conv2D(128, (3, 3), activation='relu'),
+    MaxPooling2D((2, 2)),
+
+    # Flatten Layer
+    Flatten(),
+
+    # Dense Layer
+    Dense(128, activation='relu'),
+    Dropout(0.5),  # Dropout to prevent overfitting
+
+    # Output Layer
+    Dense(1, activation='sigmoid')  # Binary classification
+])
+
+# Display Model Summary
+print("\n CNN Model Architecture:")
+model.summary()
+
+# 3.2 Compile the Model
+# ---------------------------------
+model.compile(
+    optimizer='adam',
+    loss='binary_crossentropy',
+    metrics=['accuracy']
+)
+
+print("\n Model Compilation:")
+print("   • Optimizer: Adam")
+print("   • Loss Function: Binary Crossentropy")
+print("   • Metrics: Accuracy")
+
+# 3.3 Define Callbacks
+# ---------------------------------
+early_stopping = EarlyStopping(
+    monitor='val_loss',
+    patience=3,
+    restore_best_weights=True
+)
+
+checkpoint = ModelCheckpoint(
+    'best_model.keras',
+    monitor='val_accuracy',
+    save_best_only=True,
+    mode='max'
+)
+
+# 3.4 Train the Model
+# ---------------------------------
+print("\n Training the Model for 10 Epochs...")
+
+history = model.fit(
+    train_generator,
+    epochs=EPOCHS,
+    validation_data=test_generator,
+    callbacks=[early_stopping, checkpoint],
+    verbose=1
+)
+
+print("\n Training Completed!")
+
+# 3.5 Save the Final Model
+# ---------------------------------
+model.save('cats_vs_dogs_cnn_model.keras')
+print("\n💾 Model saved as 'cats_vs_dogs_cnn_model.keras'")
+
+# ============================================================
+# TASK 4: MODEL EVALUATION (2 Marks)
+# ============================================================
+print("\n" + "="*60)
+print("TASK 4: MODEL EVALUATION")
+print("="*60)
+
+# 4.1 Evaluate on Test Data
+# ---------------------------------
+test_loss, test_accuracy = model.evaluate(test_generator, verbose=0)
+print(f"\n Test Accuracy: {test_accuracy * 100:.2f}%")
+print(f" Test Loss: {test_loss:.4f}")
+
+# 4.2 Get Predictions
+# ---------------------------------
+test_generator.reset()
+predictions = model.predict(test_generator, verbose=0)
+predicted_classes = (predictions > 0.5).astype(int).flatten()
+true_classes = test_generator.classes
+
+# 4.3 Calculate Metrics
+# ---------------------------------
+precision = precision_score(true_classes, predicted_classes)
+recall = recall_score(true_classes, predicted_classes)
+f1 = f1_score(true_classes, predicted_classes)
+accuracy = accuracy_score(true_classes, predicted_classes)
+
+print(f"\nEvaluation Metrics:")
+print(f"   • Accuracy:  {accuracy * 100:.2f}%")
+print(f"   • Precision: {precision * 100:.2f}%")
+print(f"   • Recall:    {recall * 100:.2f}%")
+print(f"   • F1-Score:  {f1 * 100:.2f}%")
+
+# 4.4 Classification Report
+# ---------------------------------
+print("\n📋 Classification Report:")
+print(classification_report(true_classes, predicted_classes, 
+                            target_names=['Cat', 'Dog']))
+
+# 4.5 Confusion Matrix
+# ---------------------------------
+cm = confusion_matrix(true_classes, predicted_classes)
+
+plt.figure(figsize=(8, 6))
+sns.heatmap(cm, annot=True, fmt='d', cmap='Blues',
+            xticklabels=['Cat', 'Dog'],
+            yticklabels=['Cat', 'Dog'])
+plt.title('Confusion Matrix', fontsize=14, fontweight='bold')
+plt.xlabel('Predicted Label', fontsize=12)
+plt.ylabel('True Label', fontsize=12)
+plt.tight_layout()
+plt.savefig("confusion_matrix.png", dpi=150, bbox_inches='tight')
+plt.show()
+
+# 4.6 Accuracy vs Epoch Graph
+# ---------------------------------
+plt.figure(figsize=(12, 5))
+
+plt.subplot(1, 2, 1)
+plt.plot(history.history['accuracy'], label='Training Accuracy', marker='o', color='blue')
+plt.plot(history.history['val_accuracy'], label='Validation Accuracy', marker='o', color='orange')
+plt.title('Accuracy vs Epoch', fontsize=14, fontweight='bold')
+plt.xlabel('Epoch')
+plt.ylabel('Accuracy')
+plt.legend()
+plt.grid(True, alpha=0.3)
+
+# 4.7 Loss vs Epoch Graph
+# ---------------------------------
+plt.subplot(1, 2, 2)
+plt.plot(history.history['loss'], label='Training Loss', marker='o', color='blue')
+plt.plot(history.history['val_loss'], label='Validation Loss', marker='o', color='orange')
+plt.title('Loss vs Epoch', fontsize=14, fontweight='bold')
+plt.xlabel('Epoch')
+plt.ylabel('Loss')
+plt.legend()
+plt.grid(True, alpha=0.3)
+
+plt.tight_layout()
+plt.savefig("accuracy_loss_graphs.png", dpi=150, bbox_inches='tight')
+plt.show()
+
+# 4.8 Observations
+# ---------------------------------
+print("\n" + "="*60)
+print("OBSERVATIONS (3-4 points):")
+print("="*60)
+print("""
+1. The model achieved a test accuracy of {:.2f}%, demonstrating that the CNN 
+   architecture is effective for binary image classification of cats and dogs.
+
+2. The training and validation accuracy curves show [increasing/decreasing/stable] 
+   trends, indicating [good convergence/potential overfitting/underfitting].
+
+3. The confusion matrix reveals that the model correctly classified most images, 
+   with [X] false positives and [Y] false negatives, suggesting [balanced/biased] 
+   performance across both classes.
+
+4. The loss curves demonstrate that the model [converged smoothly/showed signs of 
+   overfitting/underfitting], which could be improved by [adding more data/using 
+   regularization/adjusting hyperparameters].
+""".format(test_accuracy * 100))
+
+# ============================================================
+# TASK 5: CONCLUSION (1 Mark)
+# ============================================================
+print("\n" + "="*60)
+print("TASK 5: CONCLUSION")
+print("="*60)
+
+conclusion = """
+CONCLUSION (100-150 words):
+---------------------------
+This assignment successfully implemented a Convolutional Neural Network (CNN) 
+for binary image classification of cats and dogs. The CNN achieved a test accuracy 
+of {:.2f}%, demonstrating its effectiveness for this task. 
+
+The convolutional layers are crucial as they automatically learn hierarchical 
+features (edges, textures, shapes) from images, while max-pooling layers reduce 
+spatial dimensions and computational complexity, making the model more efficient.
+
+One key advantage of CNN over traditional Artificial Neural Networks (ANN) for 
+image classification is that CNNs preserve spatial relationships between pixels 
+through convolution operations, whereas ANNs flatten images and lose spatial 
+structure. However, a limitation of CNNs is their requirement for large amounts 
+of labeled training data and significant computational resources, especially 
+for deeper architectures.
+""".format(test_accuracy * 100)
+
+print(conclusion)
+
+# ============================================================
+# BONUS: PREDICTION ON NEW IMAGES
+# ============================================================
+
+def predict_image(model, image_path, img_height=128, img_width=128):
+    """Predict the class of a single image."""
+    img = Image.open(image_path).resize((img_width, img_height))
+    img_array = np.array(img) / 255.0
+    img_array = np.expand_dims(img_array, axis=0)
+
+    prediction = model.predict(img_array, verbose=0)[0][0]
+    class_name = "Dog" if prediction > 0.5 else "Cat"
+    confidence = prediction if prediction > 0.5 else 1 - prediction
+
+    return class_name, confidence
+
+print("\n Assignment Complete! All tasks finished successfully.")
+print("\n Generated Files:")
+print("   • sample_images.png")
+print("   • preprocessed_images.png")
+print("   • confusion_matrix.png")
+print("   • accuracy_loss_graphs.png")
+print("   • cats_vs_dogs_cnn_model.keras")
