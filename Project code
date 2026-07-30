@@ -1,4 +1,3 @@
-
 """
 ============================================================
 Assignment-9: Image Classification using Convolutional Neural Networks (CNN)
@@ -436,7 +435,6 @@ print(conclusion)
 # ============================================================
 # BONUS: PREDICTION ON NEW IMAGES
 # ============================================================
-
 def predict_image(model, image_path, img_height=128, img_width=128):
     """Predict the class of a single image."""
     img = Image.open(image_path).resize((img_width, img_height))
